@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Relógio Mundial Minimalista</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=VT323&family=Oswald:wght@700&family=Inter:wght@300&display=swap');
+
+        * {
+            /* Oculta o cursor padrão em todo o site para usarmos o nosso círculo */
+            cursor: none !important;
+        }
+
+        body {
+            font-family: 'VT323', monospace;
+            color: white; /* Alterado para branco */
+            background-color: black; /* Alterado para preto */
+            text-transform: uppercase;
+            overflow: hidden;
+        }
+
+        #hud-top {
+            transition: color 1s ease;
+            text-shadow: 3px 3px 0px rgba(255,255,255,0.2); /* Sombra ajustada para o tema */
+        }
+
+        /* Efeito nos botões circulares - Visual Retro Textual (Agora P&B) */
+        .flag-btn {
+            transition: all 0.2s ease;
+            background-color: transparent;
+            color: white;
+            border-color: white;
+        }
+        
+        .flag-btn:hover, .flag-btn.active {
+            transform: scale(1.1);
+            background-color: white;
+            color: black !important;
+        }
+
+        /* Cursor personalizado em formato de círculo */
+        #custom-cursor {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 32px;
+            height: 32px;
+            border: 2px solid white;
+            border-radius: 50%;
+            pointer-events: none; /* Para não bloquear cliques */
+            z-index: 9999;
+            transition: width 0.2s ease, height 0.2s ease;
+            transform-origin: center;
+        }
+    </style>
+</head>
+<body id="app" class="min-h-screen flex flex-col items-center justify-center selection:bg-white/30">
+
+    <!-- HUD Superior (Clima, Bateria) -->
+    <header id="hud-top" class="fixed top-6 left-6 right-6 flex justify-between items-start z-40 text-3xl md:text-5xl opacity-90 text-white">
+        <div class="flex items-end gap-2">
+            <span id="weather-display" class="text-xl md:text-3xl mb-1 tracking-wider">--°C ☀</span>
+        </div>
+        <div class="tracking-widest flex items-center">
+            <!-- Ícone de Bateria Retro Branco (SVG) -->
+            <svg width="40" height="20" viewBox="0 0 40 20" fill="none" stroke="white" stroke-width="2" class="mt-1">
+                <rect x="2" y="4" width="32" height="12" rx="1"/>
+                <path d="M36 8v4" stroke-width="4" stroke-linecap="round"/>
+                <rect id="bat-1" x="4" y="6" width="6" height="8" fill="white"/>
+                <rect id="bat-2" x="12" y="6" width="6" height="8" fill="white"/>
+                <rect id="bat-3" x="20" y="6" width="6" height="8" fill="white"/>
+                <rect id="bat-4" x="28" y="6" width="4" height="8" fill="white"/>
+            </svg>
+        </div>
+    </header>
+
+    <!-- Elemento do Cursor Customizado -->
+    <div id="custom-cursor"></div>
+
+    <!-- Canvas do Relógio Estilo Pontilismo Fluido -->
+    <canvas id="clockCanvas" class="fixed inset-0 z-10 pointer-events-none"></canvas>
+    
+    <!-- Data e Dia da Semana (Tamanho da fonte reduzido) -->
+    <div id="date-display" class="fixed bottom-28 md:bottom-36 left-1/2 transform -translate-x-1/2 text-base md:text-xl tracking-[0.2em] z-40 text-white opacity-80 text-center w-full font-light" style="font-family: 'Inter', sans-serif;"></div>
+
+    <footer class="absolute bottom-12 md:bottom-20 flex gap-4 md:gap-6 items-center justify-center z-40">
+        <!-- O botão Local e as bandeiras circulares serão injetados aqui -->
+    </footer>
+
+    <script>
+        // Configuração dos Países (Apenas IDs de Texto e Fusos)
+        const countries = [
+            { id: 'BR', tz: 'America/Sao_Paulo' }, 
+            { id: 'CN', tz: 'Asia/Shanghai' },     
+            { id: 'JP', tz: 'Asia/Tokyo' },        
+            { id: 'PT', tz: 'Europe/Lisbon' },     
+            { id: 'IR', tz: 'Asia/Tehran' },       
+            { id: 'ZA', tz: 'Africa/Johannesburg' }
+        ];
+
+        const footerEl = document.querySelector('footer');
+        const customCursor = document.getElementById('custom-cursor');
+        
+        // Elementos do Canvas do Relógio
+        const clockCanvas = document.getElementById('clockCanvas');
+        const ctx = clockCanvas.getContext('2d');
+
+        // Identificação automática do fuso horário/país local
+        const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        let currentTz = localTz;
+
+        // Mapeamento de coordenadas aproximadas para a API de Clima
+        const tzCoords = {
+            'America/Sao_Paulo': {lat: -23.55, lon: -46.63},
+            'Asia/Shanghai': {lat: 31.23, lon: 121.47},
+            'Asia/Tokyo': {lat: 35.67, lon: 139.65},
+            'Europe/Lisbon': {lat: 38.72, lon: -9.14},
+            'Asia/Tehran': {lat: 35.68, lon: 51.38},
+            'Africa/Johannesburg': {lat: -26.20, lon: 28.04}
+        };
+
+        // Lógica do ponteiro do mouse circular com arrasto e distorção
+        let mouseX = window.innerWidth / 2;
+        let mouseY = window.innerHeight / 2;
+        let cursorX = mouseX;
+        let cursorY = mouseY;
+
+        document.addEventListener('mousemove', (e) => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        });
+
+        function animateCursor() {
+            cursorX += (mouseX - cursorX) * 0.15;
+            cursorY += (mouseY - cursorY) * 0.15;
+
+            const velX = mouseX - cursorX;
+            const velY = mouseY - cursorY;
+            const speed = Math.sqrt(velX * velX + velY * velY);
+            
+            const stretch = 1 + (speed * 0.015);
+            const angle = Math.atan2(velY, velX) * (180 / Math.PI);
+
+            customCursor.style.transform = `translate(${cursorX}px, ${cursorY}px) translate(-50%, -50%) rotate(${angle}deg) scaleX(${stretch}) scaleY(${1/stretch})`;
+
+            requestAnimationFrame(animateCursor);
+        }
+        animateCursor(); 
+
+        function bindCursorHover(element) {
+            element.addEventListener('mouseenter', () => {
+                customCursor.style.width = '50px';
+                customCursor.style.height = '50px';
+            });
+            element.addEventListener('mouseleave', () => {
+                customCursor.style.width = '32px';
+                customCursor.style.height = '32px';
+            });
+        }
+
+        function getTimeString(tz) {
+            return new Intl.DateTimeFormat('pt-BR', {
+                timeZone: tz,
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: false
+            }).format(new Date());
+        }
+
+        // Atualiza o letreiro da data
+        function updateDateString(tz) {
+            const dateStr = new Intl.DateTimeFormat('pt-BR', {
+                timeZone: tz,
+                weekday: 'long',
+                day: '2-digit',
+                month: 'short'
+            }).format(new Date());
+            document.getElementById('date-display').textContent = dateStr.toUpperCase();
+        }
+
+        // --- INTEGRAÇÃO COM DADOS REAIS ---
+
+        // 1. Bateria Dinâmica
+        async function updateBattery() {
+            try {
+                const battery = await navigator.getBattery();
+                const setBat = () => {
+                    document.getElementById('bat-1').style.opacity = battery.level >= 0.20 ? 1 : 0.2;
+                    document.getElementById('bat-2').style.opacity = battery.level >= 0.40 ? 1 : 0.2;
+                    document.getElementById('bat-3').style.opacity = battery.level >= 0.60 ? 1 : 0.2;
+                    document.getElementById('bat-4').style.opacity = battery.level >= 0.80 ? 1 : 0.2;
+                };
+                setBat();
+                battery.addEventListener('levelchange', setBat);
+            } catch (e) { console.log("API de Bateria não suportada no navegador atual"); }
+        }
+        updateBattery();
+
+        // 2. Clima Dinâmico via Open-Meteo
+        async function fetchWeather(tz) {
+            const weatherEl = document.getElementById('weather-display');
+            weatherEl.textContent = 'CONECTANDO...';
+            // Usa as coordenadas da lista, ou pega um fallback padrão aproximado caso seja um local desconhecido
+            let coords = tzCoords[tz] || {lat: -26.30, lon: -48.84}; 
+
+            try {
+                const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}&current_weather=true`);
+                const data = await res.json();
+                const temp = Math.round(data.current_weather.temperature);
+                const code = data.current_weather.weathercode;
+                
+                // Mapeamento simples de ícones de clima Retro
+                let icon = '☀';
+                if (code >= 1 && code <= 3) icon = '⛅';
+                else if (code >= 45 && code <= 48) icon = '🌫';
+                else if (code >= 51 && code <= 67) icon = '🌧';
+                else if (code >= 71 && code <= 77) icon = '❄';
+                else if (code >= 80 && code <= 82) icon = '🌦';
+                else if (code >= 95) icon = '⛈';
+
+                weatherEl.textContent = `${temp}°C ${icon}`;
+            } catch (e) {
+                weatherEl.textContent = 'OFFLINE';
+            }
+        }
+        
+        // Dispara fetch do clima inicial
+        fetchWeather(currentTz);
+
+        // --- SISTEMA DE PONTILISMO FLUIDO (PARTÍCULAS) ---
+        let particles = [];
+        let lastTimeStr = '';
+
+        function resizeCanvas() {
+            clockCanvas.width = window.innerWidth;
+            clockCanvas.height = window.innerHeight;
+            lastTimeStr = ''; // Força o redesenho imediato
+            if (document.fonts.check('12px "Oswald"')) {
+                updateClock(true);
+            }
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        function createTextParticles(text) {
+            const offCanvas = document.createElement('canvas');
+            const offCtx = offCanvas.getContext('2d');
+            offCanvas.width = clockCanvas.width;
+            offCanvas.height = clockCanvas.height;
+
+            offCtx.fillStyle = 'white';
+            // Fonte condensada e bem maior para os números
+            const fontSize = Math.min(clockCanvas.width / 2.5, 350); 
+            offCtx.font = `bold ${fontSize}px Oswald`;
+            offCtx.textAlign = 'center';
+            offCtx.textBaseline = 'middle';
+            offCtx.fillText(text, clockCanvas.width / 2, clockCanvas.height / 2);
+
+            const data = offCtx.getImageData(0, 0, offCanvas.width, offCanvas.height).data;
+            const newTargets = [];
+            const step = 6; // Densidade dos pontos
+
+            for (let y = 0; y < offCanvas.height; y += step) {
+                for (let x = 0; x < offCanvas.width; x += step) {
+                    const index = (y * offCanvas.width + x) * 4;
+                    if (data[index + 3] > 128) {
+                        newTargets.push({x, y});
+                    }
+                }
+            }
+
+            for (let i = 0; i < newTargets.length; i++) {
+                if (particles[i]) {
+                    particles[i].baseX = newTargets[i].x;
+                    particles[i].baseY = newTargets[i].y;
+                    // Remove o efeito de transição instantaneamente encostando a partícula no novo alvo
+                    particles[i].x = newTargets[i].x;
+                    particles[i].y = newTargets[i].y;
+                    particles[i].vx = 0;
+                    particles[i].vy = 0;
+                } else {
+                    particles.push({
+                        x: newTargets[i].x,
+                        y: newTargets[i].y,
+                        baseX: newTargets[i].x,
+                        baseY: newTargets[i].y,
+                        vx: 0,
+                        vy: 0
+                    });
+                }
+            }
+            if (particles.length > newTargets.length) {
+                particles.splice(newTargets.length);
+            }
+        }
+
+        function renderParticles() {
+            // Efeito de Rastro (Trail): agora usando preto translúcido ao invés de cinza
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+            ctx.fillRect(0, 0, clockCanvas.width, clockCanvas.height);
+            ctx.fillStyle = 'white'; // Alterado para branco
+
+            particles.forEach(p => {
+                // Interação fluida de espalhar com o mouse
+                let dx = mouseX - p.x;
+                let dy = mouseY - p.y;
+                let dist = Math.sqrt(dx*dx + dy*dy);
+                let maxDist = 90; // Raio de influência do mouse
+
+                if (dist < maxDist) {
+                    let force = (maxDist - dist) / maxDist;
+                    p.vx -= (dx / dist) * force * 15; // Repulsão forte
+                    p.vy -= (dy / dist) * force * 15;
+                }
+
+                // Física de retorno à posição base
+                p.vx += (p.baseX - p.x) * 0.15;
+                p.vy += (p.baseY - p.y) * 0.15;
+
+                // Atrito para estabilizar
+                p.vx *= 0.8;
+                p.vy *= 0.8;
+
+                p.x += p.vx;
+                p.y += p.vy;
+
+                // Desenha o "pixel"
+                ctx.fillRect(p.x, p.y, 4, 4); 
+            });
+
+            requestAnimationFrame(renderParticles);
+        }
+
+        function updateClock(force = false) {
+            const timeStr = getTimeString(currentTz);
+            if (timeStr !== lastTimeStr || force) {
+                lastTimeStr = timeStr;
+                createTextParticles(timeStr);
+                updateDateString(currentTz); // Mantém a data sempre atualizada
+            }
+        }
+
+        // Inicia a animação assim que a fonte estiver carregada
+        document.fonts.ready.then(() => {
+            updateClock(true);
+            renderParticles();
+            setInterval(() => updateClock(), 1000);
+        });
+
+        // Função disparada ao clicar nas bandeiras/local
+        function setLocation(timezone, btnElement) {
+            if (currentTz === timezone && btnElement && btnElement.classList.contains('active')) return;
+            currentTz = timezone;
+
+            // Atualiza classe visual das bandeiras
+            document.querySelectorAll('.flag-btn').forEach(btn => btn.classList.remove('active'));
+            if (btnElement) btnElement.classList.add('active');
+
+            updateClock(true); // Atualiza os alvos das partículas instantaneamente
+            fetchWeather(timezone); // Busca clima da nova localização
+        }
+
+        // Navegação por Teclado (Setas Esquerda/Direita)
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                const allButtons = Array.from(document.querySelectorAll('.flag-btn'));
+                const currentIndex = allButtons.findIndex(btn => btn.classList.contains('active'));
+                
+                let nextIndex = currentIndex;
+                if (e.key === 'ArrowRight') {
+                    nextIndex = currentIndex + 1 >= allButtons.length ? 0 : currentIndex + 1;
+                } else if (e.key === 'ArrowLeft') {
+                    nextIndex = currentIndex - 1 < 0 ? allButtons.length - 1 : currentIndex - 1;
+                }
+                
+                allButtons[nextIndex].click(); // Simula o clique no botão
+            }
+        });
+
+        // --- Renderização Dinâmica --- //
+
+        // 1. Botão circular de Reset (Horário Local)
+        const localBtn = document.createElement('button');
+        localBtn.className = 'flag-btn w-10 h-10 md:w-12 md:h-12 rounded-full border-2 border-white flex items-center justify-center font-bold outline-none cursor-none z-50 bg-black text-white';
+        localBtn.innerHTML = `<span class="text-xl mt-0.5">⌂</span>`; // Ícone retro de "Casa"
+        localBtn.onclick = () => setLocation(localTz, localBtn);
+        bindCursorHover(localBtn);
+        footerEl.appendChild(localBtn);
+
+        let hasMatchedFlag = false;
+
+        // 2. Renderiza as bandeiras de texto
+        countries.forEach(country => {
+            const btn = document.createElement('button');
+            btn.className = 'flag-btn w-10 h-10 md:w-12 md:h-12 rounded-full border-2 border-white flex items-center justify-center font-bold text-sm md:text-base outline-none cursor-none z-50 bg-black text-white';
+            
+            if (localTz === country.tz) {
+                btn.classList.add('active');
+                hasMatchedFlag = true;
+            }
+
+            btn.innerHTML = country.id;
+            btn.onclick = () => setLocation(country.tz, btn);
+            bindCursorHover(btn);
+            
+            footerEl.appendChild(btn);
+        });
+
+        if (!hasMatchedFlag) {
+            localBtn.classList.add('active');
+        }
+    </script>
+</body>
+</html>
